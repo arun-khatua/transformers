@@ -405,6 +405,8 @@ class JsonSchemaGeneratorTest(unittest.TestCase):
                     "x": {
                         "type": "array",
                         "prefixItems": [{"type": "integer"}, {"type": "string"}],
+                        "minItems": 2,
+                        "maxItems": 2,
                         "description": "The input",
                     }
                 },
@@ -996,6 +998,8 @@ class JsonSchemaGeneratorTest(unittest.TestCase):
                     "z": {
                         "type": "array",
                         "prefixItems": [{"type": ["integer", "string"]}, {"type": "string"}],
+                        "minItems": 2,
+                        "maxItems": 2,
                         "description": "The third input. It's some kind of tuple with a default arg.",
                     },
                 },
@@ -1004,6 +1008,8 @@ class JsonSchemaGeneratorTest(unittest.TestCase):
             "return": {
                 "type": "array",
                 "prefixItems": [{"type": "integer"}, {"type": "string"}],
+                "minItems": 2,
+                "maxItems": 2,
                 "description": "The output. The return description is also a big multiline\n    description that spans multiple lines.",
             },
         }

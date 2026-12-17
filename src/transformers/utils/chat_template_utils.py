@@ -197,7 +197,12 @@ def _parse_type_hint(hint: str) -> dict:
                 "Use list[] types for variable-length"
                 " inputs instead."
             )
-        return {"type": "array", "prefixItems": [_parse_type_hint(t) for t in args]}
+        return {
+            "type": "array",
+            "prefixItems": [_parse_type_hint(t) for t in args],
+            "minItems": len(args),
+            "maxItems": len(args),
+        }
 
     elif origin is dict:
         # The JSON equivalent to a dict is 'object', which mandates that all keys are strings
