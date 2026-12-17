@@ -232,12 +232,39 @@ def patch_forward_signature(model: PreTrainedModel, inputs: dict[str, Any]):
     "transformers.cache_utils.DynamicSlidingWindowLayer.get_seq_length",
 )
 def _patch_sliding_window_layer(original):
-    """Trace sliding-window cache layers as a full `DynamicLayer`; the sliding mask still applies the window.
+    """Trace sliding-window cache layers in their exported layout (see `bound_sliding_window_caches`).
 
-    A trace bakes in the sliding layer's Python token counter and its cut to the window, so the exported decode breaks
-    past the window. Only a `DynamicCache` needs this: `StaticSlidingWindowLayer` is a ring buffer that exports as is.
+    The cache holds exactly `sliding_window - 1` keys and the token count is a 0-d tensor, so the window cut traces with
+    static shapes and the graph carries the count from step to step. Keys are at positions `count - sliding_window + 1`
+    on, negative ones being the padding the mask hides. A layer not in that layout yet (an empty cache, before its first
+    update) traces as a full `DynamicLayer`. `StaticSlidingWindowLayer` is a ring buffer that exports as is.
     """
-    return getattr(DynamicLayer, original.__name__)
+    full = getattr(DynamicLayer, original.__name__)
+    bounded = globals()[f"_sliding_window_{original.__name__}"]
+
+    def patched(self, *args, **kwargs):
+        return (bounded if isinstance(self.cumulative_length, torch.Tensor) else full)(self, *args, **kwargs)
+
+    return patched
+
+
+def _sliding_window_update(self, key_states, value_states, *args, **kwargs):
+    self.cumulative_length = self.cumulative_length + key_states.shape[-2]
+    keys = torch.cat([self.keys, key_states], dim=-2)
+    values = torch.cat([self.values, value_states], dim=-2)
+    self.keys = keys[:, :, -self.sliding_window + 1 :]
+    self.values = values[:, :, -self.sliding_window + 1 :]
+    return keys, values
+
+
+def _sliding_window_get_mask_sizes(self, query_length):
+    kv_length = self.sliding_window - 1 + query_length
+    # One offset per key, as the mask functions expect from a tensor offset
+    return kv_length, (self.cumulative_length - self.sliding_window + 1).expand(kv_length)
+
+
+def _sliding_window_get_seq_length(self):
+    return self.cumulative_length
 
 
 @register_patch("dynamo", "transformers.models.nllb_moe.modeling_nllb_moe.NllbMoeTop2Router._cast_classifier")

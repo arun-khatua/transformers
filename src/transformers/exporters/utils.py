@@ -73,6 +73,7 @@ if is_torch_available():
                 return False
 
     from .. import masking_utils
+    from ..cache_utils import DynamicSlidingWindowLayer
     from ..modeling_utils import PreTrainedModel
     from ..vision_utils import (
         get_vision_attention_seqlens,
@@ -558,6 +559,8 @@ def prepare_for_export(
     with torch.no_grad():
         precompute_export_inputs(model, inputs)
 
+    bound_sliding_window_caches(inputs)
+
     # Cast all input tensors to match the model's dtype and device (e.g. cache objects
     # created before the model was moved to bfloat16/CUDA by a backend preparation step).
     dtype = module_dtype(model)
@@ -566,6 +569,27 @@ def prepare_for_export(
         inputs = cast_leaf_tensors(inputs, dtype=dtype, device=device)
 
     return model, inputs, output_flags
+
+
+def bound_sliding_window_caches(inputs: Mapping[str, Any]) -> None:
+    """Put every `DynamicSlidingWindowLayer` in `inputs` in the layout an exported graph takes, in place.
+
+    The layer holds exactly `sliding_window - 1` keys, zeros in front of a shorter cache (at negative positions, which
+    the mask hides), and counts its tokens in a 0-d tensor. The graph then carries the count and stops growing the cache
+    at the window, where a trace of the layer as is would bake its Python count in (see `_patch_sliding_window_layer`).
+    """
+    for value in inputs.values():
+        cache = getattr(value, "self_attention_cache", value)
+        for layer in getattr(cache, "layers", ()):
+            if not isinstance(layer, DynamicSlidingWindowLayer) or not layer.is_initialized:
+                continue
+            if isinstance(layer.cumulative_length, int):
+                layer.cumulative_length = torch.tensor(layer.cumulative_length, device=layer.keys.device)
+            length = layer.sliding_window - 1
+            if layer.keys.shape[-2] != length:
+                padding = [0, 0, max(length - layer.keys.shape[-2], 0), 0]
+                layer.keys = torch.nn.functional.pad(layer.keys, padding)[:, :, -length:]
+                layer.values = torch.nn.functional.pad(layer.values, padding)[:, :, -length:]
 
 
 # ── Export input preparers ────────────────────────────────────────────────────
